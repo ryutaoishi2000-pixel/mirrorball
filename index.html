@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MirrorBall</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font-family: -apple-system, "Hiragino Sans", "Noto Sans JP", sans-serif;
+    margin: 0; padding: 24px 20px 40px;
+    max-width: 480px; margin-inline: auto;
+    background: #111; color: #eee;
+  }
+  h1 { font-size: 22px; font-weight: 600; margin: 0 0 16px; }
+  .status { font-size: 15px; margin-bottom: 20px; color: #aaa; }
+  .status.ok { color: #6ee7a8; }
+  .status.err { color: #ff8a8a; }
+  button {
+    font-size: 18px; padding: 16px; border-radius: 12px; border: none;
+    background: #2a2a2a; color: #eee; width: 100%;
+  }
+  button:disabled { opacity: 0.35; }
+  #connect { background: #3b5bdb; color: #fff; margin-bottom: 28px; }
+  .dir { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; margin-bottom: 28px; }
+  .dir button.active { background: #e8590c; color: #fff; }
+  label { display: block; font-size: 15px; margin-bottom: 10px; color: #ccc; }
+  .speedval { font-size: 40px; font-weight: 600; text-align: center; margin: 6px 0 12px; }
+  input[type=range] { width: 100%; height: 40px; }
+  .note { font-size: 13px; color: #888; margin-top: 28px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<h1>ミラーボール</h1>
+<div id="status" class="status">未接続</div>
+
+<button id="connect">接続する</button>
+
+<div class="dir">
+  <button id="rev" disabled>逆転</button>
+  <button id="stop" disabled>停止</button>
+  <button id="fwd" disabled>正転</button>
+</div>
+
+<label for="speed">速さ</label>
+<div class="speedval" id="speedval">50</div>
+<input type="range" id="speed" min="1" max="100" value="50" disabled>
+
+<p class="note" id="note"></p>
+
+<script>
+const SVC_UUID = "6f1c0001-3b6e-4d2a-9a51-8c2f4e7d1a00";
+const CHR_UUID = "6f1c0002-3b6e-4d2a-9a51-8c2f4e7d1a00";
+
+const $ = (id) => document.getElementById(id);
+let device = null;
+let chr = null;
+let direction = 0;      // 1 = 正転, -1 = 逆転, 0 = 停止
+let busy = false;       // 書き込み中
+let pending = null;     // 書き込み中に来た次の値
+
+function setStatus(text, cls) {
+  $("status").textContent = text;
+  $("status").className = "status" + (cls ? " " + cls : "");
+}
+
+function setControls(on) {
+  ["rev", "stop", "fwd", "speed"].forEach((id) => ($(id).disabled = !on));
+}
+
+function currentValue() {
+  return direction * Number($("speed").value); // -100〜100
+}
+
+// 書き込みが重ならないように、最新の値だけを送る
+async function send(value) {
+  if (!chr) return;
+  if (busy) { pending = value; return; }
+  busy = true;
+  try {
+    const buf = new Int8Array([value]);
+    if (chr.writeValueWithResponse) {
+      await chr.writeValueWithResponse(buf);
+    } else {
+      await chr.writeValue(buf); // 古い書き方しか使えないブラウザ用
+    }
+  } catch (e) {
+    setStatus("送信できませんでした：" + e.message, "err");
+  }
+  busy = false;
+  if (pending !== null) {
+    const next = pending;
+    pending = null;
+    send(next);
+  }
+}
+
+function setDirection(d) {
+  direction = d;
+  $("fwd").classList.toggle("active", d === 1);
+  $("rev").classList.toggle("active", d === -1);
+  $("stop").classList.toggle("active", d === 0);
+  send(currentValue());
+}
+
+function onDisconnected() {
+  chr = null;
+  setControls(false);
+  setDirection(0);
+  setStatus("切断されました。もう一度「接続する」を押してください", "err");
+  $("connect").disabled = false;
+}
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    setStatus("このブラウザは Web Bluetooth に対応していません", "err");
+    return;
+  }
+  $("connect").disabled = true;
+  try {
+    setStatus("機器を探しています…");
+    device = await navigator.bluetooth.requestDevice({
+      filters: [{ services: [SVC_UUID] }],
+    });
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    setStatus("接続しています…");
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SVC_UUID);
+    chr = await svc.getCharacteristic(CHR_UUID);
+    setControls(true);
+    setDirection(0);
+    setStatus("接続しました：" + (device.name || "MirrorBall"), "ok");
+  } catch (e) {
+    setStatus("接続できませんでした：" + e.message, "err");
+    $("connect").disabled = false;
+  }
+}
+
+$("connect").addEventListener("click", connect);
+$("fwd").addEventListener("click", () => setDirection(1));
+$("rev").addEventListener("click", () => setDirection(-1));
+$("stop").addEventListener("click", () => setDirection(0));
+$("speed").addEventListener("input", () => {
+  $("speedval").textContent = $("speed").value;
+  if (direction !== 0) send(currentValue());
+});
+
+if (!navigator.bluetooth) {
+  $("note").textContent =
+    "このブラウザでは Bluetooth を使えません。Android や Mac は Chrome、iPhone・iPad は Bluefy で開いてください。";
+}
+</script>
+</body>
+</html>
